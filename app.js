@@ -18,7 +18,7 @@
   function saveSettings() { try { localStorage.setItem('gwf-settings', JSON.stringify(settings)); } catch (e) {} }
 
   // ---------------- dictionary worker ----------------
-  const worker = new Worker('solver.worker.js?v=47');
+  const worker = new Worker('solver.worker.js?v=48');
   let solveId = 0;
   worker.onmessage = e => {
     const m = e.data;
@@ -773,6 +773,13 @@
   }
   $('#moreBtn').addEventListener('click', () => renderResults(false));
   $('#results').addEventListener('click', e => {
+    const fb = e.target.closest('.gr-filter button[data-v]');
+    if (fb) {                                               // All replies / Non-winning only
+      settings.grRepOnly = fb.dataset.v; saveSettings();
+      const box = $('#results .gr-replies'); if (box) box.innerHTML = '<p class="hint">Finding the opponent\u2019s best replies…</p>';
+      requestGridReplies(); return;
+    }
+    if (e.target.closest('.gr-filter')) return;
     const rli = e.target.closest('.gr-list li[data-r]');
     if (rli) { drawGridReply(+rli.dataset.r); return; }      // preview another opponent reply
     const li = e.target.closest('li[data-k]'); if (!li) return;
@@ -801,11 +808,16 @@
     det.insertAdjacentHTML('beforeend', `<div class="gr-replies"><p class="hint">${wins ? '🏁 This word wins the game, so the opponent gets no reply.' : 'Finding the opponent\u2019s best replies…'}</p></div>`);
     li.appendChild(det);
     if (wins) return;
-    // the opponent's best replies after this word (their next move, from their territory)
-    worker.postMessage({ type: 'topReplies', id: 'gr' + (++grId), n: 5, rank: isInvasion() ? 'cut' : 'race',
+    requestGridReplies();
+  });
+  // the opponent's best replies after the open word (their next move, from their territory)
+  const grOnly = () => (!isInvasion() && settings.grRepOnly === 'nonwin') ? 'nonwin' : 'all';
+  function requestGridReplies() {
+    const r = grOpen; if (!r) return;
+    worker.postMessage({ type: 'topReplies', id: 'gr' + (++grId), n: 5, rank: isInvasion() ? 'cut' : 'race', only: grOnly(),
       grid: { rows: grid.rows, cols: grid.cols, letters: grid.letters, state: grid.state, myColor: grid.myColor, myHome: grid.myHome },
       move: { path: r.path, word: r.word, wild: r.wild }, opts: { minLen: 4, maxLen: 12, start: 'mine' } });
-  });
+  }
   let grId = 0, grOpen = null;
   // on/off switch for the opponent replies in the word preview (remembered)
   function grMode() { const v = settings.grReplies; return v === 'off' ? 'mine' : v === 'mine' || v === 'opp' ? v : 'both'; }
@@ -822,11 +834,13 @@
     const det = $('#results .detail'), box = det && det.querySelector('.gr-replies');
     if (!box || !grOpen) return;
     const myBase = grid.myHome === 'top' ? 'top' : 'bottom';
-    if (!list.length) { box.innerHTML = '<p class="hint">↩ The opponent has no word to reply with after this one ✓</p>'; return; }
+    const only = grOnly();
+    const filt = isInvasion() ? '' : `<div class="seg gr-filter"><button type="button" data-v="all" class="${only === 'all' ? 'on' : ''}">All replies</button><button type="button" data-v="nonwin" class="${only === 'nonwin' ? 'on' : ''}">Non-winning only</button></div>`;
+    if (!list.length) { box.innerHTML = filt + `<p class="hint">${only === 'nonwin' ? 'No non-winning replies: every reply the opponent has after this word reaches your base 🏁' : '↩ The opponent has no word to reply with after this one ✓'}</p>`; grReplies = []; return; }
     grReplies = list;
     const letter = x => x.word[x.word.length - 1];
-    box.innerHTML = `<p class="hint reply-legend"></p>
-      <div class="lbl" style="margin-top:8px">Opponent\u2019s best replies after this word · tap one to show it on the board</div>
+    box.innerHTML = `${filt}<p class="hint reply-legend"></p>
+      <div class="lbl" style="margin-top:8px">Opponent\u2019s best ${only === 'nonwin' ? 'non-winning ' : ''}replies after this word · tap one to show it on the board</div>
       <ol class="gr-list">${list.map((x, k) => `<li data-r="${k}" class="tap${x.reaches ? ' danger' : ''}"><b>${x.word}</b> — ${x.cut ? `cuts <b>✂${x.cut}</b> of your letters` : 'cuts none of yours'}${x.viaWhite ? ` (incl. capture tile${x.viaWhite > 1 ? 's' : ''})` : ''}, ends at <b>${letter(x)}</b> (${cellName(x.last)})${x.reaches ? ` · <b>🏁 reaches your base (${myBase} row)</b>` : x.depthGain ? ` · pushes ${x.depthGain} row${x.depthGain > 1 ? 's' : ''}` : ''}</li>`).join('')}</ol>`;
     drawGridReply(0);
   }

@@ -348,7 +348,7 @@ function replies(grid, moves, opts) {
 // ---------- opponent's top replies to one move (Grid solver preview) ----------
 // rank 'race': replies that cut my letters first, each group sorted by deepest push;
 // rank 'cut' (Invasion boards): most of my letters cut first.
-function topReplies(grid, move, opts, n, rank) {
+function topReplies(grid, move, opts, n, rank, only) {
   const { rows, cols } = grid, oppColor = grid.myColor === 'O' ? 'B' : 'O';
   const oppHome = grid.myHome === 'top' ? 'bottom' : 'top';
   const nb = i => { const r = Math.floor(i / cols), c = i % cols, o = [];
@@ -363,7 +363,8 @@ function topReplies(grid, move, opts, n, rank) {
     // race: winning replies (reaching my base) first; then replies that cut my letters, deepest push first;
     // then the rest, deepest push first
     : (a, b) => ((b.reaches ? 1 : 0) - (a.reaches ? 1 : 0)) || ((b.stolen > 0) - (a.stolen > 0)) || b.depthGain - a.depthGain || b.stolen - a.stolen || b.len - a.len);
-  return res.slice(0, n).map(x => {
+  const pool = only === 'nonwin' ? res.filter(x => !x.reaches) : res;   // filter: non-winning replies only
+  return pool.slice(0, n).map(x => {
     const cutCells = cutCellsOf(x.path, st, grid.myColor, rows, cols);
     return { word: x.word, path: x.path, wild: x.wild, reaches: !!x.reaches, depthGain: x.depthGain,
       cut: cutCells.length, cutCells, viaWhite: x.path.filter(i => st[i] === 'W').length, last: x.path[x.path.length - 1] };
@@ -382,7 +383,7 @@ if (typeof self !== 'undefined') self.onmessage = async (e) => {
       const out = solve(m.grid, m.opts);
       self.postMessage({ type: 'solved', id: m.id, ms: Date.now() - t, ...out });
     } else if (m.type === 'topReplies') {
-      self.postMessage({ type: 'topReplied', id: m.id, out: topReplies(m.grid, m.move, m.opts, m.n || 5, m.rank) });
+      self.postMessage({ type: 'topReplied', id: m.id, out: topReplies(m.grid, m.move, m.opts, m.n || 5, m.rank, m.only) });
     } else if (m.type === 'replies') {
       self.postMessage({ type: 'replied', id: m.id, out: replies(m.grid, m.moves, m.opts) });
     } else if (m.type === 'lookup') {
