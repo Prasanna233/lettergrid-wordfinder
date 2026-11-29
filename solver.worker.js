@@ -174,10 +174,12 @@ function solve(grid, opts) {
     return { gained: gained.size, stolen, cuts, depthGain, whiteHits, reaches, winAt, score: s };
   }
 
+  const reachPaths = opts.collectReach ? [] : null; let reachOverflow = false;
   function record(node) {
     const word = wordChars.join('');
     if (banned && banned.some(p => p.includes(word))) return;
     const sc = score();
+    if (reachPaths && sc.reaches) { if (reachPaths.length < 60000) reachPaths.push({ word, path: path.slice() }); else reachOverflow = true; }
     const prev = best.get(word);
     if (!prev || sc.score > prev.score) {
       best.set(word, { word, path: path.slice(), wild: wild.slice(), len: path.length, ...sc });
@@ -254,7 +256,7 @@ function solve(grid, opts) {
     for (let i = 0; i < n; i++) if (own[i] && L[i]) go(i, 0);
     return seenW.size;
   }
-  return { results: results.slice(0, opts.limit || 5000), total: results.length, timedOut, curDepth, wildChecked };
+  return { results: results.slice(0, opts.limit || 5000), total: results.length, timedOut, curDepth, wildChecked, reachPaths, reachOverflow };
 }
 
 // ---------- puzzle lookup (whole dictionary, no grid) ----------
@@ -371,6 +373,56 @@ function topReplies(grid, move, opts, n, rank, only) {
   });
 }
 
+// ---------- safe words (race): after my word, can the opponent win on their next move? ----------
+// A reply that wins after my word also wins on the board as it is now (my word only takes cells away
+// from the opponent and fixes wildcards), so every opponent winning path is found once, then each of my
+// words is checked against that list: is any of those paths still playable and still reaching my base?
+function safety(grid, moves) {
+  const { rows, cols } = grid, n = rows * cols, me = grid.myColor, op = me === 'O' ? 'B' : 'O';
+  const oppHome = grid.myHome === 'top' ? 'bottom' : 'top';
+  const opHomeRow = oppHome === 'top' ? 0 : rows - 1, myHomeRow = rows - 1 - opHomeRow;
+  const nbrs = [];
+  for (let i = 0; i < n; i++) { const r = Math.floor(i / cols), c = i % cols, o = [];
+    for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) { if (!dr && !dc) continue; const rr = r + dr, cc = c + dc; if (rr >= 0 && rr < rows && cc >= 0 && cc < cols) o.push(rr * cols + cc); }
+    nbrs.push(o); }
+  const replyOpts = { minLen: 4, maxLen: REPLY_MAX, start: 'mine', linkedStart: true, limit: 1, wildFollowUp: false };
+  const base = solve({ rows, cols, letters: grid.letters, state: grid.state, myColor: op, myHome: oppHome }, { ...replyOpts, collectReach: true });
+  const W = base.reachPaths || [];
+  const owned = new Uint8Array(n), linked = new Uint8Array(n), seen = new Uint8Array(n), q = new Int32Array(n);
+  const out = [];
+  for (const mv of moves) {
+    if (mv.reaches || !W.length) { out.push({ safe: true }); continue; }   // my word wins, or they have no winning word at all
+    const st = grid.state.slice();
+    for (const i of mv.path) { if (grid.state[i] === 'W') for (const j of nbrs[i]) st[j] = me; st[i] = me; }
+    const L = lettersAfter(grid.letters, mv);
+    // opponent cells still connected to their base
+    linked.fill(0); let t = 0;
+    for (let c = 0; c < cols; c++) { const i = opHomeRow * cols + c; if (st[i] === op) { linked[i] = 1; q[t++] = i; } }
+    for (let h = 0; h < t; h++) for (const j of nbrs[q[h]]) if (!linked[j] && st[j] === op) { linked[j] = 1; q[t++] = j; }
+    let beat = null;
+    for (const w of W) {
+      const s0 = w.path[0];
+      if (st[s0] !== op || !linked[s0]) continue;                      // their start cell is gone or cut off
+      let ok = true;
+      for (let k = 0; k < w.path.length; k++) { const L0 = L[w.path[k]]; if (L0 !== '?' && L0 !== w.word[k]) { ok = false; break; } }
+      if (!ok || (mv.word && mv.word.includes(w.word))) continue;
+      // does it still reach my base?
+      for (let i = 0; i < n; i++) owned[i] = st[i] === op ? 1 : 0;
+      for (const i of w.path) { owned[i] = 1; if (st[i] === 'W') for (const j of nbrs[i]) owned[j] = 1; }
+      seen.fill(0); t = 0; let reach = false;
+      for (let c = 0; c < cols; c++) { const i = opHomeRow * cols + c; if (owned[i]) { seen[i] = 1; q[t++] = i; } }
+      for (let h = 0; h < t && !reach; h++) { const i = q[h]; if (Math.floor(i / cols) === myHomeRow) reach = true; for (const j of nbrs[i]) if (!seen[j] && owned[j]) { seen[j] = 1; q[t++] = j; } }
+      if (reach) { beat = w.word; break; }
+    }
+    if (!beat && base.reachOverflow) {                                   // too many paths to list: check this word directly
+      const r = solve({ rows, cols, letters: L, state: st, myColor: op, myHome: oppHome }, { ...replyOpts, limit: 100000, exclude: mv.word ? [mv.word] : [] });
+      const x = r.results.find(y => y.reaches); if (x) beat = x.word;
+    }
+    out.push(beat ? { safe: false, by: beat } : { safe: true });
+  }
+  return { out, oppWins: W.length };
+}
+
 if (typeof self !== 'undefined') self.onmessage = async (e) => {
   const m = e.data;
   try {
@@ -386,6 +438,8 @@ if (typeof self !== 'undefined') self.onmessage = async (e) => {
       self.postMessage({ type: 'topReplied', id: m.id, out: topReplies(m.grid, m.move, m.opts, m.n || 5, m.rank, m.only) });
     } else if (m.type === 'replies') {
       self.postMessage({ type: 'replied', id: m.id, out: replies(m.grid, m.moves, m.opts) });
+    } else if (m.type === 'safety') {
+      self.postMessage({ type: 'safe', id: m.id, ...safety(m.grid, m.moves) });
     } else if (m.type === 'lookup') {
       self.postMessage({ type: 'looked', id: m.id, ...lookup(m.query) });
     }
@@ -394,4 +448,4 @@ if (typeof self !== 'undefined') self.onmessage = async (e) => {
   }
 };
 
-if (typeof module !== 'undefined') module.exports = { load, solve, lookup, replies, topReplies, lettersAfter, insert, _reset: () => { N = 0; cap = 0; ch = child = sib = term = null; wordCount = 0; newNode(255); } };
+if (typeof module !== 'undefined') module.exports = { load, solve, lookup, replies, topReplies, safety, lettersAfter, insert, _reset: () => { N = 0; cap = 0; ch = child = sib = term = null; wordCount = 0; newNode(255); } };

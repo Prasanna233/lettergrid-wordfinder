@@ -18,8 +18,8 @@
   function saveSettings() { try { localStorage.setItem('gwf-settings', JSON.stringify(settings)); } catch (e) {} }
 
   // ---------------- dictionary worker ----------------
-  const worker = new Worker('solver.worker.js?v=48');
-  let solveId = 0;
+  const worker = new Worker('solver.worker.js?v=49');
+  let solveId = 0, safePending = false;
   worker.onmessage = e => {
     const m = e.data;
     if (m.type === 'ready') {
@@ -46,11 +46,20 @@
       $('#solveBtn').textContent = 'Find words';
       updateSolveBtn();
       lastTotal = m.total; lastTimedOut = m.timedOut;
+      safePending = !isInvasion() && results.length > 0;
+      if (safePending) worker.postMessage({ type: 'safety', id: 'sf' + solveId,
+        grid: { rows: grid.rows, cols: grid.cols, letters: grid.letters, state: grid.state, myColor: grid.myColor, myHome: grid.myHome },
+        moves: results.map(r => ({ path: r.path, word: r.word, wild: r.wild, reaches: !!r.reaches })) });
       renderResults(true);
       $('#resultsCard').hidden = false;
       syncWinNote();
       if (!freshRun && !$('#gridView').hidden) $('#resultsCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
       freshRun = false;
+    } else if (m.type === 'safe') {
+      if (m.id !== 'sf' + solveId) return;
+      safePending = false;
+      m.out.forEach((o, k) => { const r = results[k]; if (r) { r.safe = o.safe; r.safeBy = o.by || ''; } });
+      if (settings.fSafe) renderResults(true); else { syncChips(); const f = $('#results .detail .safe-fact'); if (f && grOpen) f.outerHTML = safeFact(grOpen); }
     } else if (m.type === 'topReplied') {
       if (m.id === 'gr' + grId) showGridReplies(m.out);
     } else if (m.type === 'replied') {
@@ -696,7 +705,7 @@
   for (const id of ['#filterInput', '#startsInput', '#endsInput']) $(id).addEventListener('input', () => renderResults(true));
   $('#clearFilters').addEventListener('click', () => {
     for (const id of ['#filterInput', '#startsInput', '#endsInput']) $(id).value = '';
-    settings.fCuts = settings.fReaches = false; saveSettings(); renderResults(true);
+    settings.fCuts = settings.fReaches = settings.fSafe = false; saveSettings(); renderResults(true);
   });
 
   $('#solveBtn').addEventListener('click', e => {
@@ -721,6 +730,7 @@
     if (ew) list = list.filter(r => r.word.endsWith(ew));
     if (settings.fCuts) list = list.filter(r => r.cuts > 0);
     if (settings.fReaches && !isInvasion()) list = list.filter(r => r.reaches);
+    if (settings.fSafe && !isInvasion()) list = list.filter(r => r.safe === true);
     if (f) {
       const re = new RegExp('^' + f.replace(/[^A-Z*?]/g, '').replace(/\?/g, '.').replace(/\*/g, '.*') + (f.includes('*') ? '$' : ''));
       list = list.filter(r => (f.includes('*') ? re.test(r.word) : r.word.includes(f.replace(/[^A-Z]/g, ''))));
@@ -738,20 +748,21 @@
   }
   let view = [];
   function syncChips() {
-    const n = { cuts: results.filter(r => r.cuts > 0).length, reaches: results.filter(r => r.reaches).length };
+    const n = { cuts: results.filter(r => r.cuts > 0).length, reaches: results.filter(r => r.reaches).length, safe: results.filter(r => r.safe === true).length };
     document.querySelectorAll('#chips .chip').forEach(b => {
-      const f = b.dataset.f, on = f === 'cuts' ? settings.fCuts : settings.fReaches;
+      const f = b.dataset.f, on = f === 'cuts' ? settings.fCuts : f === 'safe' ? settings.fSafe : settings.fReaches;
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
-      b.querySelector('.cnt').textContent = results.length ? n[f].toLocaleString() : '';
+      if (f === 'safe') b.hidden = isInvasion();
+      b.querySelector('.cnt').textContent = !results.length ? '' : f === 'safe' && safePending ? '…' : n[f].toLocaleString();
     });
   }
   $('#chips').addEventListener('click', e => {
     const b = e.target.closest('.chip'); if (!b) return;
-    if (b.dataset.f === 'cuts') settings.fCuts = !settings.fCuts; else settings.fReaches = !settings.fReaches;
+    if (b.dataset.f === 'cuts') settings.fCuts = !settings.fCuts; else if (b.dataset.f === 'safe') settings.fSafe = !settings.fSafe; else settings.fReaches = !settings.fReaches;
     saveSettings(); renderResults(true); syncWinNote();
   });
   function renderResults(reset) {
-    if (reset) { syncChips(); view = sorted(); const filtered = settings.fCuts || settings.fReaches || $('#filterInput').value.trim() || textFilter('#startsInput') || textFilter('#endsInput');
+    if (reset) { syncChips(); view = sorted(); const filtered = settings.fCuts || settings.fReaches || (settings.fSafe && !isInvasion()) || $('#filterInput').value.trim() || textFilter('#startsInput') || textFilter('#endsInput');
       $('#clearFilters').hidden = !filtered;
       $('#resTitle').textContent = (filtered ? `${view.length.toLocaleString()} of ${lastTotal.toLocaleString()}` : lastTotal.toLocaleString()) + ' words' + (lastTimedOut ? ' (time limit hit)' : ''); view = sorted(); shown = 0; openIdx = -1; $('#results').innerHTML = ''; }
     const ol = $('#results');
@@ -773,13 +784,6 @@
   }
   $('#moreBtn').addEventListener('click', () => renderResults(false));
   $('#results').addEventListener('click', e => {
-    const fb = e.target.closest('.gr-filter button[data-v]');
-    if (fb) {                                               // All replies / Non-winning only
-      settings.grRepOnly = fb.dataset.v; saveSettings();
-      const box = $('#results .gr-replies'); if (box) box.innerHTML = '<p class="hint">Finding the opponent\u2019s best replies…</p>';
-      requestGridReplies(); return;
-    }
-    if (e.target.closest('.gr-filter')) return;
     const rli = e.target.closest('.gr-list li[data-r]');
     if (rli) { drawGridReply(+rli.dataset.r); return; }      // preview another opponent reply
     const li = e.target.closest('li[data-k]'); if (!li) return;
@@ -795,7 +799,7 @@
     det.insertAdjacentHTML('beforeend', `<div class="facts">
       <span>Cells gained <b>${r.gained}</b></span><span>Stolen <b>${r.stolen}</b></span>${r.cuts ? `<span>Cuts through <b>${r.cuts}</b> opponent letter${r.cuts > 1 ? 's' : ''}</span>` : ''}
       <span>Rows advanced <b>${r.depthGain}</b></span>${r.whiteHits ? `<span>Capture tiles <b>${r.whiteHits}</b></span>` : ''}
-      ${r.reaches ? `<span class="win-fact">🏁 <b>Winning word</b> — reaches the opponent's base at ${(r.winAt || []).map(k => `<b>${r.word[k]}</b> (letter ${k + 1})`).join(', ')}</span>` : ''}${wilds ? `<span>${wilds}</span>` : ''}</div>`);
+      ${isInvasion() ? '' : safeFact(r)}${r.reaches ? `<span class="win-fact">🏁 <b>Winning word</b> — reaches the opponent's base at ${(r.winAt || []).map(k => `<b>${r.word[k]}</b> (letter ${k + 1})`).join(', ')}</span>` : ''}${wilds ? `<span>${wilds}</span>` : ''}</div>`);
     const wins = r.reaches && !isInvasion();
     grOpen = r;
     const mode = grMode();
@@ -811,14 +815,18 @@
     requestGridReplies();
   });
   // the opponent's best replies after the open word (their next move, from their territory)
-  const grOnly = () => (!isInvasion() && settings.grRepOnly === 'nonwin') ? 'nonwin' : 'all';
   function requestGridReplies() {
     const r = grOpen; if (!r) return;
-    worker.postMessage({ type: 'topReplies', id: 'gr' + (++grId), n: 5, rank: isInvasion() ? 'cut' : 'race', only: grOnly(),
+    worker.postMessage({ type: 'topReplies', id: 'gr' + (++grId), n: 5, rank: isInvasion() ? 'cut' : 'race',
       grid: { rows: grid.rows, cols: grid.cols, letters: grid.letters, state: grid.state, myColor: grid.myColor, myHome: grid.myHome },
       move: { path: r.path, word: r.word, wild: r.wild }, opts: { minLen: 4, maxLen: 12, start: 'mine' } });
   }
   let grId = 0, grOpen = null;
+  function safeFact(r) {
+    if (r.safe === undefined) return '<span class="safe-fact">🛡 Checking whether the opponent can win next…</span>';
+    return r.safe ? `<span class="safe-fact ok">🛡 <b>Safe</b> — the opponent can't win on their next move</span>`
+      : `<span class="safe-fact bad">⚠ The opponent can win next move${r.safeBy ? ` (e.g. <b>${r.safeBy}</b>)` : ''}</span>`;
+  }
   // on/off switch for the opponent replies in the word preview (remembered)
   function grMode() { const v = settings.grReplies; return v === 'off' ? 'mine' : v === 'mine' || v === 'opp' ? v : 'both'; }
   function syncGrRep() { $('#grRepSeg').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === grMode())); }
@@ -834,13 +842,11 @@
     const det = $('#results .detail'), box = det && det.querySelector('.gr-replies');
     if (!box || !grOpen) return;
     const myBase = grid.myHome === 'top' ? 'top' : 'bottom';
-    const only = grOnly();
-    const filt = isInvasion() ? '' : `<div class="seg gr-filter"><button type="button" data-v="all" class="${only === 'all' ? 'on' : ''}">All replies</button><button type="button" data-v="nonwin" class="${only === 'nonwin' ? 'on' : ''}">Non-winning only</button></div>`;
-    if (!list.length) { box.innerHTML = filt + `<p class="hint">${only === 'nonwin' ? 'No non-winning replies: every reply the opponent has after this word reaches your base 🏁' : '↩ The opponent has no word to reply with after this one ✓'}</p>`; grReplies = []; return; }
+    if (!list.length) { box.innerHTML = '<p class="hint">↩ The opponent has no word to reply with after this one ✓</p>'; grReplies = []; return; }
     grReplies = list;
     const letter = x => x.word[x.word.length - 1];
-    box.innerHTML = `${filt}<p class="hint reply-legend"></p>
-      <div class="lbl" style="margin-top:8px">Opponent\u2019s best ${only === 'nonwin' ? 'non-winning ' : ''}replies after this word · tap one to show it on the board</div>
+    box.innerHTML = `<p class="hint reply-legend"></p>
+      <div class="lbl" style="margin-top:8px">Opponent\u2019s best replies after this word · tap one to show it on the board</div>
       <ol class="gr-list">${list.map((x, k) => `<li data-r="${k}" class="tap${x.reaches ? ' danger' : ''}"><b>${x.word}</b> — ${x.cut ? `cuts <b>✂${x.cut}</b> of your letters` : 'cuts none of yours'}${x.viaWhite ? ` (incl. capture tile${x.viaWhite > 1 ? 's' : ''})` : ''}, ends at <b>${letter(x)}</b> (${cellName(x.last)})${x.reaches ? ` · <b>🏁 reaches your base (${myBase} row)</b>` : x.depthGain ? ` · pushes ${x.depthGain} row${x.depthGain > 1 ? 's' : ''}` : ''}</li>`).join('')}</ol>`;
     drawGridReply(0);
   }
