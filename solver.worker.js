@@ -360,8 +360,9 @@ function topReplies(grid, move, opts, n, rank) {
   const res = solve({ rows, cols, letters: lettersAfter(grid.letters, move), state: st, myColor: oppColor, myHome: oppHome }, { ...opts, maxLen: Math.min(opts.maxLen || 20, REPLY_MAX), linkedStart: rank !== 'cut', exclude, limit: 100000, wildFollowUp: false }).results;
   res.sort(rank === 'cut'
     ? (a, b) => b.stolen - a.stolen || b.len - a.len
-    // race: replies that cut my letters come first, deepest push first; then the rest, deepest push first
-    : (a, b) => ((b.stolen > 0) - (a.stolen > 0)) || b.depthGain - a.depthGain || (b.reaches - a.reaches) || b.stolen - a.stolen || b.len - a.len);
+    // race: winning replies (reaching my base) first; then replies that cut my letters, deepest push first;
+    // then the rest, deepest push first
+    : (a, b) => ((b.reaches ? 1 : 0) - (a.reaches ? 1 : 0)) || ((b.stolen > 0) - (a.stolen > 0)) || b.depthGain - a.depthGain || b.stolen - a.stolen || b.len - a.len);
   return res.slice(0, n).map(x => {
     const cutCells = cutCellsOf(x.path, st, grid.myColor, rows, cols);
     return { word: x.word, path: x.path, wild: x.wild, reaches: !!x.reaches, depthGain: x.depthGain,

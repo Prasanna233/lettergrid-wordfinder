@@ -18,7 +18,7 @@
   function saveSettings() { try { localStorage.setItem('gwf-settings', JSON.stringify(settings)); } catch (e) {} }
 
   // ---------------- dictionary worker ----------------
-  const worker = new Worker('solver.worker.js?v=46');
+  const worker = new Worker('solver.worker.js?v=47');
   let solveId = 0;
   worker.onmessage = e => {
     const m = e.data;
