@@ -18,14 +18,14 @@
   function saveSettings() { try { localStorage.setItem('gwf-settings', JSON.stringify(settings)); } catch (e) {} }
 
   // ---------------- dictionary worker ----------------
-  const worker = new Worker('solver.worker.js?v=51');
+  const worker = new Worker('solver.worker.js?v=52');
   let solveId = 0, safePending = false;
   // Background analysis (left/right-heavy note, win %, winning-word marks, the "opponent can't win next"
   // check) runs in a second worker, so Find words and the previews are never stuck behind it.
   let bgWorker = null, bgReady = false, bgQueue = [];
   function bgPost(msg) {
     if (!bgWorker) {
-      bgWorker = new Worker('solver.worker.js?v=51'); bgReady = false;
+      bgWorker = new Worker('solver.worker.js?v=52'); bgReady = false;
       bgWorker.onmessage = e => {
         const m = e.data;
         if (m.type === 'ready') { bgReady = true; bgQueue.forEach(q => bgWorker.postMessage(q)); bgQueue = []; }
@@ -787,7 +787,8 @@
   function renderResults(reset) {
     if (reset) { syncChips(); view = sorted(); const filtered = settings.fCuts || settings.fReaches || (settings.fSafe && !isInvasion()) || $('#filterInput').value.trim() || textFilter('#startsInput') || textFilter('#endsInput');
       $('#clearFilters').hidden = !filtered;
-      $('#resTitle').textContent = (filtered ? `${view.length.toLocaleString()} of ${lastTotal.toLocaleString()}` : lastTotal.toLocaleString()) + ' words' + (lastTimedOut ? ' (time limit hit)' : ''); view = sorted(); shown = 0; openIdx = -1; $('#results').innerHTML = ''; }
+      $('#resTitle').textContent = (settings.fSafe && !isInvasion() && safePending) ? `🛡 Checking ${lastTotal.toLocaleString()} words…`
+        : (filtered ? `${view.length.toLocaleString()} of ${lastTotal.toLocaleString()}` : lastTotal.toLocaleString()) + ' words' + (lastTimedOut ? ' (time limit hit)' : ''); view = sorted(); shown = 0; openIdx = -1; $('#results').innerHTML = ''; }
     const ol = $('#results');
     const end = Math.min(view.length, shown + 150);
     const frag = document.createDocumentFragment();
