@@ -174,12 +174,17 @@ function solve(grid, opts) {
     return { gained: gained.size, stolen, cuts, depthGain, whiteHits, reaches, winAt, score: s };
   }
 
-  const reachPaths = opts.collectReach ? [] : null; let reachOverflow = false;
+  const reachPaths = opts.collectReach ? [] : null, reachKeys = new Map(); let reachOverflow = false;
   function record(node) {
     const word = wordChars.join('');
     if (banned && banned.some(p => p.includes(word))) return;
     const sc = score();
-    if (reachPaths && sc.reaches) { if (reachPaths.length < 60000) reachPaths.push({ word, path: path.slice() }); else reachOverflow = true; }
+    if (reachPaths && sc.reaches) {
+      const key = path.join(',');
+      let e = reachKeys.get(key);
+      if (!e) { if (reachPaths.length >= 60000) { reachOverflow = true; e = null; } else { e = { path: path.slice(), words: [] }; reachKeys.set(key, e); reachPaths.push(e); } }
+      if (e) { if (e.words.length < 12) e.words.push(word); else e.more = true; }
+    }
     const prev = best.get(word);
     if (!prev || sc.score > prev.score) {
       best.set(word, { word, path: path.slice(), wild: wild.slice(), len: path.length, ...sc });
@@ -389,7 +394,7 @@ function safety(grid, moves) {
   const base = solve({ rows, cols, letters: grid.letters, state: grid.state, myColor: op, myHome: oppHome }, { ...replyOpts, collectReach: true });
   const W = base.reachPaths || [];
   const owned = new Uint8Array(n), linked = new Uint8Array(n), seen = new Uint8Array(n), q = new Int32Array(n);
-  const out = [];
+  const out = [], deadline = Date.now() + 15000;
   for (const mv of moves) {
     if (mv.reaches || !W.length) { out.push({ safe: true }); continue; }   // my word wins, or they have no winning word at all
     const st = grid.state.slice();
@@ -399,24 +404,31 @@ function safety(grid, moves) {
     linked.fill(0); let t = 0;
     for (let c = 0; c < cols; c++) { const i = opHomeRow * cols + c; if (st[i] === op) { linked[i] = 1; q[t++] = i; } }
     for (let h = 0; h < t; h++) for (const j of nbrs[q[h]]) if (!linked[j] && st[j] === op) { linked[j] = 1; q[t++] = j; }
-    let beat = null;
+    let beat = null, unsure = false;
     for (const w of W) {
       const s0 = w.path[0];
       if (st[s0] !== op || !linked[s0]) continue;                      // their start cell is gone or cut off
-      let ok = true;
-      for (let k = 0; k < w.path.length; k++) { const L0 = L[w.path[k]]; if (L0 !== '?' && L0 !== w.word[k]) { ok = false; break; } }
-      if (!ok || (mv.word && mv.word.includes(w.word))) continue;
+      // a word on this path that is still spelled out (my word may fix a wildcard) and isn't part of my word
+      let wordOk = null;
+      for (const wd of w.words) {
+        let ok = true;
+        for (let k = 0; k < w.path.length; k++) { const L0 = L[w.path[k]]; if (L0 !== '?' && L0 !== wd[k]) { ok = false; break; } }
+        if (ok && !(mv.word && mv.word.includes(wd))) { wordOk = wd; break; }
+      }
+      if (!wordOk) { if (w.more) unsure = true; continue; }
       // does it still reach my base?
       for (let i = 0; i < n; i++) owned[i] = st[i] === op ? 1 : 0;
       for (const i of w.path) { owned[i] = 1; if (st[i] === 'W') for (const j of nbrs[i]) owned[j] = 1; }
       seen.fill(0); t = 0; let reach = false;
       for (let c = 0; c < cols; c++) { const i = opHomeRow * cols + c; if (owned[i]) { seen[i] = 1; q[t++] = i; } }
       for (let h = 0; h < t && !reach; h++) { const i = q[h]; if (Math.floor(i / cols) === myHomeRow) reach = true; for (const j of nbrs[i]) if (!seen[j] && owned[j]) { seen[j] = 1; q[t++] = j; } }
-      if (reach) { beat = w.word; break; }
+      if (reach) { beat = wordOk; break; }
     }
-    if (!beat && base.reachOverflow) {                                   // too many paths to list: check this word directly
-      const r = solve({ rows, cols, letters: L, state: st, myColor: op, myHome: oppHome }, { ...replyOpts, limit: 100000, exclude: mv.word ? [mv.word] : [] });
-      const x = r.results.find(y => y.reaches); if (x) beat = x.word;
+    if (!beat && (base.reachOverflow || unsure)) {                       // the list was incomplete: check this word directly
+      if (Date.now() > deadline) { out.push({ safe: null }); continue; } // out of time: leave it unchecked
+      const r = solve({ rows, cols, letters: L, state: st, myColor: op, myHome: oppHome }, { ...replyOpts, limit: 100000, exclude: mv.word ? [mv.word] : [], timeLimitMs: 4000 });
+      const x = r.results.find(y => y.reaches);
+      if (x) beat = x.word; else if (r.timedOut) { out.push({ safe: null }); continue; }
     }
     out.push(beat ? { safe: false, by: beat } : { safe: true });
   }

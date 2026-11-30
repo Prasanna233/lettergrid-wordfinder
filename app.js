@@ -18,9 +18,33 @@
   function saveSettings() { try { localStorage.setItem('gwf-settings', JSON.stringify(settings)); } catch (e) {} }
 
   // ---------------- dictionary worker ----------------
-  const worker = new Worker('solver.worker.js?v=50');
+  const worker = new Worker('solver.worker.js?v=51');
   let solveId = 0, safePending = false;
-  worker.onmessage = e => {
+  // Background analysis (left/right-heavy note, win %, winning-word marks, the "opponent can't win next"
+  // check) runs in a second worker, so Find words and the previews are never stuck behind it.
+  let bgWorker = null, bgReady = false, bgQueue = [];
+  function bgPost(msg) {
+    if (!bgWorker) {
+      bgWorker = new Worker('solver.worker.js?v=51'); bgReady = false;
+      bgWorker.onmessage = e => {
+        const m = e.data;
+        if (m.type === 'ready') { bgReady = true; bgQueue.forEach(q => bgWorker.postMessage(q)); bgQueue = []; }
+        else if (m.type === 'error') { if (String(m.id).startsWith('sf')) onSafe({ id: m.id, out: [] }); }
+        else onWorker(e);
+      };
+      bgWorker.postMessage({ type: 'load', url: 'words.txt?v=1' });
+    }
+    if (bgReady) bgWorker.postMessage(msg); else bgQueue.push(msg);
+  }
+  function cancelSafety() {}
+  function runSafety(msg) { bgPost(msg); }
+  function onSafe(m) {
+    if (m.id !== 'sf' + solveId) return;
+    safePending = false;
+    m.out.forEach((o, k) => { const r = results[k]; if (r) { r.safe = o.safe; r.safeBy = o.by || ''; } });
+    if (settings.fSafe) renderResults(true); else { syncChips(); const f = $('#results .detail .safe-fact'); if (f && grOpen) f.outerHTML = safeFact(grOpen); }
+  }
+  const onWorker = e => {
     const m = e.data;
     if (m.type === 'ready') {
       dictReady = true;
@@ -47,7 +71,7 @@
       updateSolveBtn();
       lastTotal = m.total; lastTimedOut = m.timedOut;
       safePending = !isInvasion() && results.length > 0;
-      if (safePending) worker.postMessage({ type: 'safety', id: 'sf' + solveId,
+      if (safePending) runSafety({ type: 'safety', id: 'sf' + solveId,
         grid: { rows: grid.rows, cols: grid.cols, letters: grid.letters, state: grid.state, myColor: grid.myColor, myHome: grid.myHome },
         moves: results.map(r => ({ path: r.path, word: r.word, wild: r.wild, reaches: !!r.reaches })) });
       renderResults(true);
@@ -56,10 +80,7 @@
       if (!freshRun && !$('#gridView').hidden) $('#resultsCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
       freshRun = false;
     } else if (m.type === 'safe') {
-      if (m.id !== 'sf' + solveId) return;
-      safePending = false;
-      m.out.forEach((o, k) => { const r = results[k]; if (r) { r.safe = o.safe; r.safeBy = o.by || ''; } });
-      if (settings.fSafe) renderResults(true); else { syncChips(); const f = $('#results .detail .safe-fact'); if (f && grOpen) f.outerHTML = safeFact(grOpen); }
+      onSafe(m);
     } else if (m.type === 'topReplied') {
       if (m.id === 'gr' + grId) showGridReplies(m.out);
     } else if (m.type === 'replied') {
@@ -73,6 +94,7 @@
       updateSolveBtn();
     }
   };
+  worker.onmessage = onWorker;
   worker.postMessage({ type: 'load', url: 'words.txt?v=1' });
   function setStatus(t, cls) { const el = $('#dictStatus'); el.textContent = t; el.className = 'pill ' + (cls || ''); }
 
@@ -365,16 +387,16 @@
   let hvId = 0, hvTimer = 0, heavyText = '';
   function checkHeavy() {
     if (!grid || !dictReady) return;
-    worker.postMessage({
+    bgPost({
       type: 'solve', id: 'hv' + (++hvId),
       grid: { rows: grid.rows, cols: grid.cols, letters: grid.letters, state: grid.state, myColor: grid.myColor, myHome: grid.myHome },
-      opts: { minLen: 4, maxLen: 20, start: 'anywhere', limit: 200000, wildFollowUp: false },
+      opts: { minLen: 4, maxLen: 20, start: 'anywhere', limit: 200000, wildFollowUp: false, timeLimitMs: 8000 },
     });
     checkWinPct();
-    worker.postMessage({
+    bgPost({
       type: 'solve', id: 'wn' + (++wnId),
       grid: { rows: grid.rows, cols: grid.cols, letters: grid.letters, state: grid.state, myColor: grid.myColor, myHome: grid.myHome },
-      opts: { minLen: 4, maxLen: 20, start: 'frontier', linkedStart: !isInvasion(), limit: 200000, wildFollowUp: false },
+      opts: { minLen: 4, maxLen: 20, start: 'frontier', linkedStart: !isInvasion(), limit: 200000, wildFollowUp: false, timeLimitMs: 8000 },
     });
   }
   let wnId = 0;
@@ -397,10 +419,10 @@
     const oppColor = other(grid.myColor), oppHome = grid.myHome === 'top' ? 'bottom' : 'top';
     const base = { rows: grid.rows, cols: grid.cols, letters: grid.letters, state: grid.state };
     const lens = c => capturedBy(c) === 0 ? { minLen: 7, maxLen: 7 } : { minLen: 4, maxLen: 20 };
-    worker.postMessage({ type: 'solve', id: 'wpme' + wpId, grid: { ...base, myColor: grid.myColor, myHome: grid.myHome },
-      opts: { ...lens(grid.myColor), start: 'adjacent', linkedStart: !isInvasion(), limit: 100000, wildFollowUp: false } });
-    worker.postMessage({ type: 'solve', id: 'wpop' + wpId, grid: { ...base, myColor: oppColor, myHome: oppHome },
-      opts: { ...lens(oppColor), start: 'adjacent', linkedStart: !isInvasion(), limit: 100000, wildFollowUp: false } });
+    bgPost({ type: 'solve', id: 'wpme' + wpId, grid: { ...base, myColor: grid.myColor, myHome: grid.myHome },
+      opts: { ...lens(grid.myColor), start: 'adjacent', linkedStart: !isInvasion(), limit: 100000, wildFollowUp: false, timeLimitMs: 8000 } });
+    bgPost({ type: 'solve', id: 'wpop' + wpId, grid: { ...base, myColor: oppColor, myHome: oppHome },
+      opts: { ...lens(oppColor), start: 'adjacent', linkedStart: !isInvasion(), limit: 100000, wildFollowUp: false, timeLimitMs: 8000 } });
   }
   // one side's outlook: can it win on its next word, and roughly how many of its turns until it reaches the base
   function outlook(m) {
@@ -711,6 +733,7 @@
   $('#solveBtn').addEventListener('click', e => {
     if (!grid || !dictReady) return;
     if (e.isTrusted) winList = false;   // a real tap on Find words goes back to the normal search
+    cancelSafety(); safePending = false;
     solveId++;
     $('#solveBtn').disabled = true; $('#solveBtn').textContent = 'Searching…';
     worker.postMessage({
@@ -823,7 +846,8 @@
   }
   let grId = 0, grOpen = null;
   function safeFact(r) {
-    if (r.safe === undefined) return '<span class="safe-fact">🛡 Checking whether the opponent can win next…</span>';
+    if (r.safe === undefined) return `<span class="safe-fact">🛡 ${safePending ? 'Checking whether the opponent can win next…' : 'Not checked'}</span>`;
+    if (r.safe === null) return '<span class="safe-fact">🛡 Not checked — this board took too long to check this word</span>';
     return r.safe ? `<span class="safe-fact ok">🛡 <b>Safe</b> — the opponent can't win on their next move</span>`
       : `<span class="safe-fact bad">⚠ The opponent can win next move${r.safeBy ? ` (e.g. <b>${r.safeBy}</b>)` : ''}</span>`;
   }
