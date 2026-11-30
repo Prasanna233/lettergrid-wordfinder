@@ -128,12 +128,32 @@
     // then fall back to the whole half
     let lc = colourOf(Math.round(W * 0.13), Math.round(W * 0.3)), rc = colourOf(Math.round(W * 0.7), Math.round(W * 0.87));
     if (!lc || !rc || lc === rc) { lc = colourOf(0, Math.round(W / 2)); rc = colourOf(Math.round(W / 2), W); }
-    if (!lc || !rc || lc === rc) return null;
+    if (!lc || !rc || lc === rc) {
+      // the bar shows XP shares, so a player with 0 XP has no colour in it (the whole bar is the other
+      // player's colour). The last played word, in its player's colour, sits under that player's side:
+      // use it to tell the two sides apart.
+      const side = lastWordSide(img, y1, boardTop);
+      if (!side) return null;
+      const other = side.color === 'O' ? 'B' : 'O';
+      lc = side.left ? side.color : other; rc = side.left ? other : side.color;
+    }
     // names sit in the upper half, between the avatar (outer ~15%) and the middle (turn icon)
     const yName = y0 + Math.round((y1 - y0) * 0.5);
     const left = { color: lc, sig: nameSig(img, Math.round(W * 0.15), y0, Math.round(W * 0.46), yName) };
     const right = { color: rc, sig: nameSig(img, Math.round(W * 0.54), y0, Math.round(W * 0.85), yName) };
     return { left, right, y0, y1 };
+  }
+  function lastWordSide(img, yFrom, yTo) {
+    const { data, width: W } = img;
+    const cnt = { lO: 0, lB: 0, rO: 0, rB: 0 };
+    for (let y = yFrom + 6; y < yTo - 6; y += 2) for (let x = 0; x < W; x += 2) {
+      const p = (y * W + x) * 4, r = data[p], g = data[p + 1], b = data[p + 2];
+      const k = (x < W / 2 ? 'l' : 'r') + (isOrange(r, g, b) ? 'O' : isBlue(r, g, b) ? 'B' : '');
+      if (k.length === 2) cnt[k]++;
+    }
+    const best = Object.keys(cnt).reduce((a, k) => (cnt[k] > cnt[a] ? k : a), 'lO');
+    if (cnt[best] < 400) return null;
+    return { left: best[0] === 'l', color: best[1] };
   }
   function nameSig(img, x0, y0, x1, y1) {
     const { data, width: W } = img;
