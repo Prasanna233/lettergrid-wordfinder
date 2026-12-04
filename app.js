@@ -18,18 +18,18 @@
   function saveSettings() { try { localStorage.setItem('gwf-settings', JSON.stringify(settings)); } catch (e) {} }
 
   // ---------------- dictionary worker ----------------
-  const worker = new Worker('solver.worker.js?v=52');
+  const worker = new Worker('solver.worker.js?v=53');
   let solveId = 0, safePending = false;
   // Background analysis (left/right-heavy note, win %, winning-word marks, the "opponent can't win next"
   // check) runs in a second worker, so Find words and the previews are never stuck behind it.
   let bgWorker = null, bgReady = false, bgQueue = [];
   function bgPost(msg) {
     if (!bgWorker) {
-      bgWorker = new Worker('solver.worker.js?v=52'); bgReady = false;
+      bgWorker = new Worker('solver.worker.js?v=53'); bgReady = false;
       bgWorker.onmessage = e => {
         const m = e.data;
         if (m.type === 'ready') { bgReady = true; bgQueue.forEach(q => bgWorker.postMessage(q)); bgQueue = []; }
-        else if (m.type === 'error') { if (String(m.id).startsWith('sf')) onSafe({ id: m.id, out: [] }); }
+        else if (m.type === 'error') { if (String(m.id).startsWith('sf')) onSafe({ id: m.id, out: [] }); if (String(m.id).startsWith('su')) onSetup({ id: m.id, out: [] }); }
         else onWorker(e);
       };
       bgWorker.postMessage({ type: 'load', url: 'words.txt?v=1' });
@@ -71,6 +71,10 @@
       updateSolveBtn();
       lastTotal = m.total; lastTimedOut = m.timedOut;
       safePending = !isInvasion() && results.length > 0;
+      setupPending = !isInvasion() && results.length > 0; setupWinNow = false; setupPartial = false;
+      if (setupPending) bgPost({ type: 'setups', id: 'su' + solveId,
+        grid: { rows: grid.rows, cols: grid.cols, letters: grid.letters, state: grid.state, myColor: grid.myColor, myHome: grid.myHome },
+        moves: results.map(r => ({ path: r.path, word: r.word, wild: r.wild, reaches: !!r.reaches })) });
       if (safePending) runSafety({ type: 'safety', id: 'sf' + solveId,
         grid: { rows: grid.rows, cols: grid.cols, letters: grid.letters, state: grid.state, myColor: grid.myColor, myHome: grid.myHome },
         moves: results.map(r => ({ path: r.path, word: r.word, wild: r.wild, reaches: !!r.reaches })) });
@@ -81,6 +85,8 @@
       freshRun = false;
     } else if (m.type === 'safe') {
       onSafe(m);
+    } else if (m.type === 'setup') {
+      onSetup(m);
     } else if (m.type === 'topReplied') {
       if (m.id === 'gr' + grId) showGridReplies(m.out);
     } else if (m.type === 'replied') {
@@ -616,7 +622,7 @@
       const cut = new Set(reply.cutCells || []);
       [...wrap.children].forEach((d, i) => {
         if (cut.has(i)) { d.classList.add('rcut'); d.insertAdjacentHTML('beforeend', '<span class="rx">✂</span>'); }
-        if (i === reply.last) { d.classList.add('rlast'); d.insertAdjacentHTML('beforeend', '<span class="rend">end</span>'); }
+        if (i === reply.last) { d.classList.add(reply.next ? 'nlast' : 'rlast'); d.insertAdjacentHTML('beforeend', `<span class="rend">${reply.next ? '🏁' : 'end'}</span>`); }
         if (reply.path.includes(i) && d.classList.contains('dim')) d.classList.remove('dim');
       });
     }
@@ -626,8 +632,8 @@
       const rp = reply.path.map(i => `${(i % grid.cols) * 100 + 50},${Math.floor(i / grid.cols) * 95 + 47.5}`).join(' ');
       const [rx, ry] = rp.split(' ')[0].split(',');
       wrap.insertAdjacentHTML('beforeend', `<svg class="path" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
-        <polyline points="${rp}" fill="none" stroke="#ff6b5b" stroke-opacity=".9" stroke-width="7" stroke-dasharray="16 12" stroke-linecap="round" stroke-linejoin="round"/>
-        <circle cx="${rx}" cy="${ry}" r="16" fill="none" stroke="#ff6b5b" stroke-width="6"/></svg>`);
+        <polyline points="${rp}" fill="none" stroke="${reply.next ? '#ffd54a' : '#ff6b5b'}" stroke-opacity=".9" stroke-width="7" stroke-dasharray="16 12" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="${rx}" cy="${ry}" r="16" fill="none" stroke="${reply.next ? '#ffd54a' : '#ff6b5b'}" stroke-width="6"/></svg>`);
       return wrap;
     }
     const pts = res.path.map(i => `${(i % grid.cols) * 100 + 50},${Math.floor(i / grid.cols) * 95 + 47.5}`).join(' ');
@@ -637,7 +643,8 @@
         <polyline points="${pts}" fill="none" stroke="#5ee37a" stroke-opacity=".6" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
         <circle cx="${sx}" cy="${sy}" r="16" fill="none" stroke="#5ee37a" stroke-width="7"/>${reply && reply.path && reply.path.length ? (() => {
           const rp = reply.path.map(i => `${(i % grid.cols) * 100 + 50},${Math.floor(i / grid.cols) * 95 + 47.5}`).join(' ');
-          return `<polyline points="${rp}" fill="none" stroke="#ff6b5b" stroke-opacity=".85" stroke-width="7" stroke-dasharray="16 12" stroke-linecap="round" stroke-linejoin="round"/>`;
+          const col = reply.next ? '#ffd54a' : '#ff6b5b', [qx, qy] = rp.split(' ')[0].split(',');
+          return `<polyline points="${rp}" fill="none" stroke="${col}" stroke-opacity=".9" stroke-width="7" stroke-dasharray="16 12" stroke-linecap="round" stroke-linejoin="round"/>${reply.next ? `<circle cx="${qx}" cy="${qy}" r="14" fill="none" stroke="${col}" stroke-width="6"/>` : ''}`;
         })() : ''}</svg>`);
     return wrap;
   }
@@ -727,7 +734,7 @@
   for (const id of ['#filterInput', '#startsInput', '#endsInput']) $(id).addEventListener('input', () => renderResults(true));
   $('#clearFilters').addEventListener('click', () => {
     for (const id of ['#filterInput', '#startsInput', '#endsInput']) $(id).value = '';
-    settings.fCuts = settings.fReaches = settings.fSafe = false; saveSettings(); renderResults(true);
+    settings.fCuts = settings.fReaches = settings.fSafe = settings.fSetup = false; saveSettings(); renderResults(true);
   });
 
   $('#solveBtn').addEventListener('click', e => {
@@ -754,6 +761,7 @@
     if (settings.fCuts) list = list.filter(r => r.cuts > 0);
     if (settings.fReaches && !isInvasion()) list = list.filter(r => r.reaches);
     if (settings.fSafe && !isInvasion()) list = list.filter(r => r.safe === true);
+    if (settings.fSetup && !isInvasion()) list = list.filter(r => r.next && r.next.length);
     if (f) {
       const re = new RegExp('^' + f.replace(/[^A-Z*?]/g, '').replace(/\?/g, '.').replace(/\*/g, '.*') + (f.includes('*') ? '$' : ''));
       list = list.filter(r => (f.includes('*') ? re.test(r.word) : r.word.includes(f.replace(/[^A-Z]/g, ''))));
@@ -771,23 +779,24 @@
   }
   let view = [];
   function syncChips() {
-    const n = { cuts: results.filter(r => r.cuts > 0).length, reaches: results.filter(r => r.reaches).length, safe: results.filter(r => r.safe === true).length };
+    const n = { cuts: results.filter(r => r.cuts > 0).length, reaches: results.filter(r => r.reaches).length, safe: results.filter(r => r.safe === true).length, setup: results.filter(r => r.next && r.next.length).length };
     document.querySelectorAll('#chips .chip').forEach(b => {
-      const f = b.dataset.f, on = f === 'cuts' ? settings.fCuts : f === 'safe' ? settings.fSafe : settings.fReaches;
+      const f = b.dataset.f, on = f === 'cuts' ? settings.fCuts : f === 'safe' ? settings.fSafe : f === 'setup' ? settings.fSetup : settings.fReaches;
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
-      if (f === 'safe') b.hidden = isInvasion();
-      b.querySelector('.cnt').textContent = !results.length ? '' : f === 'safe' && safePending ? '…' : n[f].toLocaleString();
+      if (f === 'safe' || f === 'setup') b.hidden = isInvasion();
+      b.querySelector('.cnt').textContent = !results.length ? '' : (f === 'safe' && safePending) || (f === 'setup' && setupPending) ? '…' : n[f].toLocaleString();
     });
   }
   $('#chips').addEventListener('click', e => {
     const b = e.target.closest('.chip'); if (!b) return;
-    if (b.dataset.f === 'cuts') settings.fCuts = !settings.fCuts; else if (b.dataset.f === 'safe') settings.fSafe = !settings.fSafe; else settings.fReaches = !settings.fReaches;
+    if (b.dataset.f === 'cuts') settings.fCuts = !settings.fCuts; else if (b.dataset.f === 'safe') settings.fSafe = !settings.fSafe; else if (b.dataset.f === 'setup') settings.fSetup = !settings.fSetup; else settings.fReaches = !settings.fReaches;
     saveSettings(); renderResults(true); syncWinNote();
   });
   function renderResults(reset) {
-    if (reset) { syncChips(); view = sorted(); const filtered = settings.fCuts || settings.fReaches || (settings.fSafe && !isInvasion()) || $('#filterInput').value.trim() || textFilter('#startsInput') || textFilter('#endsInput');
+    if (reset) { syncChips(); view = sorted(); const filtered = settings.fCuts || settings.fReaches || (settings.fSafe && !isInvasion()) || (settings.fSetup && !isInvasion()) || $('#filterInput').value.trim() || textFilter('#startsInput') || textFilter('#endsInput');
       $('#clearFilters').hidden = !filtered;
       $('#resTitle').textContent = (settings.fSafe && !isInvasion() && safePending) ? `🛡 Checking ${lastTotal.toLocaleString()} words…`
+        : (settings.fSetup && !isInvasion() && setupPending) ? `🎯 Checking ${lastTotal.toLocaleString()} words…`
         : (filtered ? `${view.length.toLocaleString()} of ${lastTotal.toLocaleString()}` : lastTotal.toLocaleString()) + ' words' + (lastTimedOut ? ' (time limit hit)' : ''); view = sorted(); shown = 0; openIdx = -1; $('#results').innerHTML = ''; }
     const ol = $('#results');
     const end = Math.min(view.length, shown + 150);
@@ -798,7 +807,8 @@
       li.dataset.k = k;
       const w = r.word.split('').map((ch, idx) => (r.wild.includes(idx) ? `<span class="wl">${ch}</span>` : ch)).join('');
       if (r.reaches) li.className = 'win';
-      li.innerHTML = `<div class="res"><span class="word">${w}</span><span class="meta">${r.reaches ? '<span class="win-b">🏁 WIN</span>' : ''}${r.cuts ? '✂' : ''}${r.whiteHits ? '★' : ''}${r.followUp !== undefined ? `<span class="fu" title="Follow-up words through the wildcard">🤔${r.followUp}</span>` : ''}<span class="len-b">${r.len}</span><span class="sc">${Math.round(r.reaches ? r.score - 1000 : r.score)}</span></span></div>`;
+      if (r.next && r.next.length) li.classList.add('setup');
+      li.innerHTML = `<div class="res"><span class="word">${w}</span><span class="meta">${r.next && r.next.length ? '<span class="su-b" title="Sets up a win on your next move">🎯</span>' : ''}${r.reaches ? '<span class="win-b">🏁 WIN</span>' : ''}${r.cuts ? '✂' : ''}${r.whiteHits ? '★' : ''}${r.followUp !== undefined ? `<span class="fu" title="Follow-up words through the wildcard">🤔${r.followUp}</span>` : ''}<span class="len-b">${r.len}</span><span class="sc">${Math.round(r.reaches ? r.score - 1000 : r.score)}</span></span></div>`;
       frag.appendChild(li);
     }
     ol.appendChild(frag);
@@ -810,6 +820,9 @@
   $('#results').addEventListener('click', e => {
     const rli = e.target.closest('.gr-list li[data-r]');
     if (rli) { drawGridReply(+rli.dataset.r); return; }      // preview another opponent reply
+    const nx = e.target.closest('.nx[data-n]');
+    if (nx) { drawNext(+nx.dataset.n); return; }              // preview my next winning word
+    if (e.target.closest('.setup-box')) return;
     const li = e.target.closest('li[data-k]'); if (!li) return;
     const k = +li.dataset.k;
     const prev = $('#results .detail'); if (prev) prev.remove();
@@ -826,6 +839,7 @@
       ${isInvasion() ? '' : safeFact(r)}${r.reaches ? `<span class="win-fact">🏁 <b>Winning word</b> — reaches the opponent's base at ${(r.winAt || []).map(k => `<b>${r.word[k]}</b> (letter ${k + 1})`).join(', ')}</span>` : ''}${wilds ? `<span>${wilds}</span>` : ''}</div>`);
     const wins = r.reaches && !isInvasion();
     grOpen = r;
+    if (!isInvasion() && !wins) det.insertAdjacentHTML('beforeend', setupBox(r));
     const mode = grMode();
     if (mode === 'mine') { li.appendChild(det); return; }   // my word only
     if (mode === 'opp') {                                   // opponent replies only: drop my word's path and details
@@ -846,6 +860,41 @@
       move: { path: r.path, word: r.word, wild: r.wild }, opts: { minLen: 4, maxLen: 12, start: 'mine' } });
   }
   let grId = 0, grOpen = null;
+  // 🎯 set-up words: after this word, my NEXT word can reach the opponent's base
+  let setupPending = false, setupWinNow = false, setupPartial = false;
+  function setupBox(r) {
+    if (setupWinNow) return '';
+    if (r.next === undefined) return `<div class="setup-box"><p class="hint">🎯 ${setupPending ? 'Checking whether this word sets up a win next move…' : 'Not checked'}</p></div>`;
+    if (!r.next.length) return `<div class="setup-box"><p class="hint">🎯 No winning word on your next move after this one${setupPartial ? ' (board only partly checked)' : ''}.</p></div>`;
+    return `<div class="setup-box"><p class="hint">🎯 <b>Sets up a win</b> — after this word, your <b>next word</b> can reach the opponent's base (if they don't block it). Tap one to see it on the board:</p>
+      <div class="nx-list">${r.next.map((x, n) => `<button type="button" class="nx" data-n="${n}">${x.word}${x.wild.length ? ` <small>🤔=${x.wild.map(i => x.word[i]).join(',')}</small>` : ''}</button>`).join('')}${r.nextMore ? `<span class="hint">+${r.nextMore} more</span>` : ''}</div></div>`;
+  }
+  function drawNext(n) {
+    const det = $('#results .detail'), r = grOpen, x = r && r.next && r.next[n];
+    if (!det || !x) return;
+    const oppOnly = det.classList.contains('opp-only');
+    const old = det.querySelector('.board.mini');
+    if (old) old.replaceWith(miniBoard(oppOnly ? { path: [], wild: [], word: '' } : r, { path: x.path, cutCells: [], last: x.path[x.path.length - 1], alone: oppOnly, next: true }));
+    det.querySelectorAll('.nx').forEach(b => b.classList.toggle('on', +b.dataset.n === n));
+    det.querySelectorAll('.gr-list li').forEach(li => li.classList.remove('on'));
+    const lg = det.querySelector('.reply-legend');
+    if (lg) lg.innerHTML = `${oppOnly ? '' : '<span style="color:#5ee37a">━ your word</span> · '}<span style="color:#ffd54a">╍ your next word ${x.word}</span> → 🏁 reaches the opponent's base`;
+  }
+  function onSetup(m) {
+    if (m.id !== 'su' + solveId) return;
+    setupPending = false; setupWinNow = !!m.winNow; setupPartial = !!m.partial;
+    m.out.forEach((o, k) => { const r = results[k]; if (r) { r.next = o.next; r.nextMore = o.more || 0; } });
+    if (settings.fSetup) { renderResults(true); return; }
+    syncChips(); markSetupRows();
+    const b = $('#results .detail .setup-box'); if (b && grOpen) b.outerHTML = setupBox(grOpen);
+  }
+  function markSetupRows() {
+    document.querySelectorAll('#results li[data-k]').forEach(li => {
+      const r = view[+li.dataset.k], meta = li.querySelector('.meta');
+      if (!r || !meta || meta.querySelector('.su-b')) return;
+      if (r.next && r.next.length) { li.classList.add('setup'); meta.insertAdjacentHTML('afterbegin', '<span class="su-b" title="Sets up a win on your next move">🎯</span>'); }
+    });
+  }
   function safeFact(r) {
     if (r.safe === undefined) return `<span class="safe-fact">🛡 ${safePending ? 'Checking whether the opponent can win next…' : 'Not checked'}</span>`;
     if (r.safe === null) return '<span class="safe-fact">🛡 Not checked — this board took too long to check this word</span>';

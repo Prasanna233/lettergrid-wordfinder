@@ -121,10 +121,12 @@ function solve(grid, opts) {
     for (let h = 0; h < qq.length; h++) for (const j of nbrs[qq[h]]) if (mine[j] && !linked[j]) { linked[j] = 1; qq.push(j); }
   }
   const mineStart = i => mine[i] && (!linked || linked[i]);
+  const startSet = opts.startSet ? new Set(opts.startSet) : null;
   const allowedStart = new Uint8Array(n);
   for (let i = 0; i < n; i++) {
     if (!letters[i] || !inSide[i]) continue;
-    if (Number.isInteger(opts.startCell) && opts.startCell >= 0) { if (i === opts.startCell) allowedStart[i] = 1; }   // puzzle: one given starting cell
+    if (startSet) { if (startSet.has(i)) allowedStart[i] = 1; }                                        // only these cells
+    else if (Number.isInteger(opts.startCell) && opts.startCell >= 0) { if (i === opts.startCell) allowedStart[i] = 1; }   // puzzle: one given starting cell
     else if (opts.start === 'anywhere') allowedStart[i] = 1;
     // only from my base (home) row, on cells that are still mine
     else if (opts.start === 'base') { if (Math.floor(i / cols) === myHomeRow && state[i] === myColor) allowedStart[i] = 1; }
@@ -175,9 +177,23 @@ function solve(grid, opts) {
   }
 
   const reachPaths = opts.collectReach ? [] : null, reachKeys = new Map(); let reachOverflow = false;
+  // collectBase: every path that lands on the opponent's base row (directly, or through a capture tile
+  // next to it), grouped by its start cell; nothing else is scored
+  const basePaths = opts.collectBase ? new Map() : null; let baseCount = 0, baseOverflow = false;
   function record(node) {
     const word = wordChars.join('');
     if (banned && banned.some(p => p.includes(word))) return;
+    if (basePaths) {
+      let touch = false;
+      for (const c of path) { if (Math.floor(c / cols) === oppHomeRow || (white[c] && nbrs[c].some(j => Math.floor(j / cols) === oppHomeRow))) { touch = true; break; } }
+      if (!touch) return;
+      const key = path.join(','), s0 = path[0];
+      let m = basePaths.get(s0); if (!m) basePaths.set(s0, m = new Map());
+      let e = m.get(key);
+      if (!e) { if (baseCount >= 150000) { baseOverflow = true; return; } e = { path: path.slice(), words: [] }; m.set(key, e); baseCount++; }
+      if (e.words.length < 6) e.words.push(word);
+      return;
+    }
     const sc = score();
     if (reachPaths && sc.reaches) {
       const key = path.join(',');
@@ -261,7 +277,7 @@ function solve(grid, opts) {
     for (let i = 0; i < n; i++) if (own[i] && L[i]) go(i, 0);
     return seenW.size;
   }
-  return { results: results.slice(0, opts.limit || 5000), total: results.length, timedOut, curDepth, wildChecked, reachPaths, reachOverflow };
+  return { results: results.slice(0, opts.limit || 5000), total: results.length, timedOut, curDepth, wildChecked, reachPaths, reachOverflow, basePaths, baseOverflow };
 }
 
 // ---------- puzzle lookup (whole dictionary, no grid) ----------
@@ -435,6 +451,67 @@ function safety(grid, moves) {
   return { out, oppWins: W.length };
 }
 
+// ---------- set-up words (race): after my word, can I win with my NEXT word? ----------
+// A winning next word starts on one of my cells (still connected to my base) and lands on the
+// opponent's base row. Cells I could already start from can't win now (otherwise I'd just win), so
+// only cells my word newly connects matter: every base-landing path from those cells is found once,
+// then each of my words is checked against it.
+function setups(grid, moves) {
+  const { rows, cols } = grid, n = rows * cols, me = grid.myColor;
+  const myHomeRow = grid.myHome === 'top' ? 0 : rows - 1, oppHomeRow = rows - 1 - myHomeRow;
+  const nbrs = [];
+  for (let i = 0; i < n; i++) { const r = Math.floor(i / cols), c = i % cols, o = [];
+    for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) { if (!dr && !dc) continue; const rr = r + dr, cc = c + dc; if (rr >= 0 && rr < rows && cc >= 0 && cc < cols) o.push(rr * cols + cc); }
+    nbrs.push(o); }
+  const linkOf = st => {
+    const L = new Uint8Array(n), q = [];
+    for (let c = 0; c < cols; c++) { const i = myHomeRow * cols + c; if (st[i] === me) { L[i] = 1; q.push(i); } }
+    for (let h = 0; h < q.length; h++) for (const j of nbrs[q[h]]) if (!L[j] && st[j] === me) { L[j] = 1; q.push(j); }
+    return L;
+  };
+  if (moves.some(mv => mv.reaches)) return { out: moves.map(() => ({ next: [] })), winNow: true };   // play the win instead
+  const now = linkOf(grid.state);
+  const after = moves.map(mv => {
+    if (mv.reaches) return null;
+    const st = grid.state.slice();
+    for (const i of mv.path) { if (grid.state[i] === 'W') for (const j of nbrs[i]) st[j] = me; st[i] = me; }
+    const L = linkOf(st), fresh = [];
+    for (let i = 0; i < n; i++) if (L[i] && !now[i]) fresh.push(i);
+    return { st, fresh };
+  });
+  const starts = new Set(); after.forEach(a => a && a.fresh.forEach(i => starts.add(i)));
+  if (!starts.size) return { out: moves.map(() => ({ next: [] })) };
+  const base = solve({ rows, cols, letters: grid.letters, state: grid.state, myColor: me, myHome: grid.myHome },
+    { minLen: 4, maxLen: 20, start: 'anywhere', startSet: [...starts], collectBase: true, limit: 1, wildFollowUp: false, timeLimitMs: 12000 });
+  const B = base.basePaths || new Map(), partial = base.baseOverflow || base.timedOut;
+  const out = moves.map((mv, k) => {
+    const a = after[k]; if (!a) return { next: [] };
+    const L = lettersAfter(grid.letters, mv), next = [], seenW = new Set();
+    for (const s of a.fresh) {
+      const m = B.get(s); if (!m) continue;
+      for (const e of m.values()) {
+        // still lands on the base after my word? (a capture tile my word took is no longer one)
+        let touch = false;
+        for (const c of e.path) { if (Math.floor(c / cols) === oppHomeRow || (a.st[c] === 'W' && nbrs[c].some(j => Math.floor(j / cols) === oppHomeRow))) { touch = true; break; } }
+        if (!touch) continue;
+        for (const wd of e.words) {
+          if (seenW.has(wd) || (mv.word && mv.word.includes(wd))) continue;
+          let ok = true;
+          for (let i = 0; i < e.path.length; i++) { const l = L[e.path[i]]; if (l !== '?' && l !== wd[i]) { ok = false; break; } }
+          if (!ok) continue;
+          seenW.add(wd);
+          const wild = []; e.path.forEach((c, i) => { if (L[c] === '?') wild.push(i); });
+          next.push({ word: wd, path: e.path, wild });
+          break;
+        }
+      }
+    }
+    next.sort((x, y) => y.word.length - x.word.length);
+    return { next: next.slice(0, 5), more: Math.max(0, next.length - 5) };
+  });
+  return { out, partial };
+}
+
 if (typeof self !== 'undefined') self.onmessage = async (e) => {
   const m = e.data;
   try {
@@ -450,6 +527,8 @@ if (typeof self !== 'undefined') self.onmessage = async (e) => {
       self.postMessage({ type: 'topReplied', id: m.id, out: topReplies(m.grid, m.move, m.opts, m.n || 5, m.rank, m.only) });
     } else if (m.type === 'replies') {
       self.postMessage({ type: 'replied', id: m.id, out: replies(m.grid, m.moves, m.opts) });
+    } else if (m.type === 'setups') {
+      self.postMessage({ type: 'setup', id: m.id, ...setups(m.grid, m.moves) });
     } else if (m.type === 'safety') {
       self.postMessage({ type: 'safe', id: m.id, ...safety(m.grid, m.moves) });
     } else if (m.type === 'lookup') {
@@ -460,4 +539,4 @@ if (typeof self !== 'undefined') self.onmessage = async (e) => {
   }
 };
 
-if (typeof module !== 'undefined') module.exports = { load, solve, lookup, replies, topReplies, safety, lettersAfter, insert, _reset: () => { N = 0; cap = 0; ch = child = sib = term = null; wordCount = 0; newNode(255); } };
+if (typeof module !== 'undefined') module.exports = { load, solve, lookup, replies, topReplies, safety, setups, lettersAfter, insert, _reset: () => { N = 0; cap = 0; ch = child = sib = term = null; wordCount = 0; newNode(255); } };

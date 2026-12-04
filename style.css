@@ -230,3 +230,10 @@ main[hidden], [hidden] { display: none !important; }
 .safe-fact.ok b { color: #5ee37a; }
 .safe-fact.bad { color: #ff9a8d; }
 .safe-fact.bad b { color: #ffb3a8; }
+.su-b { margin-right: 4px; }
+#results li.setup .word { text-decoration: underline 2px #ffd54a; text-underline-offset: 4px; }
+.setup-box { margin-top: 10px; }
+.nx-list { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
+.nx { background: rgba(255, 213, 74, .12); color: #ffe48a; border: 1px solid rgba(255, 213, 74, .5); border-radius: 999px; padding: 6px 12px; font-weight: 700; font-size: 14px; }
+.nx.on { background: #ffd54a; color: #222; }
+.board.mini .cell.nlast { box-shadow: inset 0 0 0 3px #ffd54a; }
